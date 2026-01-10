@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from network_analyzer.infra.db.models import Flow, Anomaly
@@ -14,8 +15,67 @@ router = APIRouter(dependencies=[Depends(require_bearer_token)])
 _capture = TsharkCapture()
 
 
+class MonitoringStatsResponse(BaseModel):
+    """Aggregate statistics for monitoring dashboard"""
+    total_flows: int
+    total_anomalies: int
+    recent_anomalies: int  # Last 24 hours
+    total_bytes: int
+    total_packets: int
+    unique_source_ips: int
+    unique_dest_ips: int
+
+
 def _db() -> Session:
     return get_session_factory()()
+
+
+@router.get("/stats", response_model=MonitoringStatsResponse)
+def get_stats() -> MonitoringStatsResponse:
+    """Get aggregate monitoring statistics for dashboard"""
+    import datetime as dt
+
+    db = _db()
+    try:
+        # Total flows
+        total_flows = db.scalar(select(func.count()).select_from(Flow)) or 0
+
+        # Total anomalies
+        total_anomalies = db.scalar(select(func.count()).select_from(Anomaly)) or 0
+
+        # Recent anomalies (last 24 hours)
+        twenty_four_hours_ago = dt.datetime.utcnow() - dt.timedelta(hours=24)
+        recent_anomalies = db.scalar(
+            select(func.count())
+            .select_from(Anomaly)
+            .where(Anomaly.created_at >= twenty_four_hours_ago)
+        ) or 0
+
+        # Sum of bytes and packets
+        totals = db.execute(
+            select(
+                func.coalesce(func.sum(Flow.bytes), 0).label('total_bytes'),
+                func.coalesce(func.sum(Flow.packets), 0).label('total_packets')
+            )
+        ).first()
+        total_bytes = int(totals.total_bytes) if totals else 0
+        total_packets = int(totals.total_packets) if totals else 0
+
+        # Unique IPs
+        unique_source_ips = db.scalar(select(func.count(func.distinct(Flow.src_ip)))) or 0
+        unique_dest_ips = db.scalar(select(func.count(func.distinct(Flow.dst_ip)))) or 0
+
+        return MonitoringStatsResponse(
+            total_flows=total_flows,
+            total_anomalies=total_anomalies,
+            recent_anomalies=recent_anomalies,
+            total_bytes=total_bytes,
+            total_packets=total_packets,
+            unique_source_ips=unique_source_ips,
+            unique_dest_ips=unique_dest_ips,
+        )
+    finally:
+        db.close()
 
 
 @router.post("/capture/start")

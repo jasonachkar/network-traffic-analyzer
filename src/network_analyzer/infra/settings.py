@@ -18,9 +18,8 @@ class Settings(BaseSettings):
 
     # Optional
     redis_url: str | None = None
-
     capture_interface: str = 'any'
-        capture_bpf: str = ''
+    capture_bpf: str = ''
 
-        def allowed_targets_list(self) -> list[str]:
+    def allowed_targets_list(self) -> list[str]:
         return [t.strip() for t in self.allowed_targets.split(",") if t.strip()]
